@@ -105,6 +105,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
     double initial = 0, tab = 0;
     bool zero = false, mouseHeld = false;
     int scrubResume = 0, lastDragY = 0;
+    int dragStemIndex = -1;
     Edit before;
     enum Mode {
         idle,
@@ -118,6 +119,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
         slide,
         adjust,
         dragFile,
+        dragStem,
         fadeL,
         fadeR
     } mode = idle;
@@ -201,8 +203,10 @@ struct Workspace : Component, private Timer, public TooltipClient {
         sync();
         link.setVisible((!n() || importing) && !s.loading && !s.separating);
         tab += .26 * ((s.split ? 1. : 0.) - tab);
-        if (!mouseHeld)
+        if (!mouseHeld) {
             s.prepareDrag();
+            s.prepareStemFiles();
+        }
         repaint();
     }
     Workspace(Sampler &owner) : s(owner) {
@@ -605,7 +609,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
                                         .25,  .25,  .003, .075, .075, .075, .075};
             if (param >= 10 &&
                 std::abs(e.getDistanceFromDragStartX()) > std::abs(e.getDistanceFromDragStartY())) {
-                assign(param, 66. * (e.x - 269) / 242. - 60);
+                assign(param, 66. * (e.x - 235) / 198. - 60);
                 break;
             }
             initial += (lastDragY - e.y) * steps[param] * (e.mods.isShiftDown() ? .1 : 1.);
@@ -647,6 +651,28 @@ struct Workspace : Component, private Timer, public TooltipClient {
                 view(navLeft + delta, span);
             break;
         }
+        case dragStem:
+            if (e.getDistanceFromDragStart() > 3 && s.stemsReady()) {
+                mode = idle;
+                mouseHeld = false;
+                StringArray paths;
+                auto batch = s.stemFiles;
+                for (int i = 0; i < 4; ++i) {
+                    if (dragStemIndex >= 0 && dragStemIndex != i) continue;
+                    auto& file = batch->files[i];
+                    if (!file.path.existsAsFile()) {
+                        s.stemFiles.reset();
+                        s.status = "Rebuilding stem files. Drag again when ready.";
+                        return;
+                    }
+                    paths.add(file.path.getFullPathName());
+                }
+                for (int i = 0; i < 4; ++i)
+                    if (dragStemIndex < 0 || dragStemIndex == i) batch->files[i].keep = true;
+                if (!DragAndDropContainer::performExternalDragDropOfFiles(paths, false, this))
+                    s.status = "Could not start drag. Try again.";
+            }
+            break;
         case dragFile:
             if (e.getDistanceFromDragStart() > 3 && s.rendered) {
                 mode = idle;
@@ -673,7 +699,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
         }
         if (n() && mode == newRange && e.getDistanceFromDragStart() <= 2)
             cue(anchor);
-        else if (mode != idle && mode != seek && mode != pan && mode != scroll && mode != dragFile &&
+        else if (mode != idle && mode != seek && mode != pan && mode != scroll && mode != dragFile && mode != dragStem &&
                  e.getDistanceFromDragStart() > 1)
             remember(before);
         mode = idle;
@@ -1180,10 +1206,17 @@ struct Workspace : Component, private Timer, public TooltipClient {
                     label("Selection outside the separated range", {26, 561, 550, 44}, 16, dim);
                 button({666, 561, 208, 46}, "Separate stems", [this] { s.separate(); }, true, !s.loading);
             } else {
-                label("Monitor", {659, 444, 210, 26}, 15, dim);
+                const bool ready = s.stemsReady();
+                const bool failed = s.stemFiles && s.stemFiles->matches(s.src) && !s.stemFiles->ready;
+                if (failed)
+                    button({659, 442, 214, 36}, "Retry", [this] { s.stemFiles.reset(); });
+                else
+                    button({659, 442, 214, 36}, ready ? "Drag all stems" : "Preparing WAVs…",
+                           [this] { dragStemIndex = -1; mode = dragStem; }, true, ready,
+                           "Drag four separate WAVs of the selection at original levels");
                 for (int i = 0; i < 2; i++)
                     button(
-                        {659 + i * 110, 477, 104, 39}, i ? "Stems" : "Original",
+                        {659 + i * 110, 485, 104, 34}, i ? "Stems" : "Original",
                         [this, i] {
                             auto e = current();
                             e.mix = i == 1;
@@ -1211,14 +1244,21 @@ struct Workspace : Component, private Timer, public TooltipClient {
                     button(
                         {x + 142, y + 6, 34, 31}, "S", [toggle] { toggle(true); }, edit.solo[i], true,
                         "Solo");
-                    round({269, y + 20, 242, 3}, line);
-                    int filled = roundToInt((edit.db[i] + 60) * 242. / 66);
-                    round({269, y + 20, filled, 3}, white);
-                    round({264 + filled, y + 15, 10, 13}, white, 4);
-                    label(String(edit.db[i], 1) + " dB", {519, y, 87, 43}, 16, white,
+                    round({235, y + 20, 198, 3}, line);
+                    int filled = roundToInt((edit.db[i] + 60) * 198. / 66);
+                    round({235, y + 20, filled, 3}, white);
+                    round({230 + filled, y + 15, 10, 13}, white, 4);
+                    label(String(edit.db[i], 1) + " dB", {441, y, 87, 43}, 16, white,
                           Justification::centredRight, false, true);
                     controls.push_back(
-                        {{258, y + 1, 350, 41}, "Drag level or double-click to type", {}, 10 + i});
+                        {{224, y + 1, 306, 41}, "Drag level or double-click to type", {}, 10 + i});
+                    button({541, y + 6, 69, 31}, "Drag",
+                           [this, i] { dragStemIndex = i; mode = dragStem; }, false, ready,
+                           "Drag " + names[i] + " WAV at original level");
+                    g.setColour(ready ? white : dim);
+                    for (int dx : {550, 554})
+                        for (int dy : {17, 21, 25})
+                            g.fillEllipse(float(dx), float(y + dy), 2.f, 2.f);
                 }
             }
         }

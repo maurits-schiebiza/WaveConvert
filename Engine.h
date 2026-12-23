@@ -373,6 +373,52 @@ struct Sampler final : AudioProcessor, private AsyncUpdater {
             name = "_" + name;
         return name;
     }
+    struct StemFiles {
+        std::weak_ptr<Layers> source;
+        int a, b;
+        Render files[4];
+        bool ready = false;
+        bool matches(const Source& input) const {
+            return input.layers && source.lock() == input.layers &&
+                   a == input.edit.a && b == input.edit.b;
+        }
+    };
+    std::shared_ptr<StemFiles> stemFiles;
+    bool preparingStems = false;
+    bool stemsReady() const {
+        return !loading && !separating && stemFiles && stemFiles->ready && stemFiles->matches(src);
+    }
+    void prepareStemFiles() {
+        if (stemFiles && !stemFiles->matches(src))
+            stemFiles.reset();
+        if (!split || loading || separating || preparingStems || stemFiles || !src.layers ||
+            src.edit.a < src.layers->first || src.edit.b > src.layers->last ||
+            Time::getMillisecondCounterHiRes() - changed < 350)
+            return;
+        auto batch = std::make_shared<StemFiles>();
+        batch->source = src.layers;
+        batch->a = src.edit.a;
+        batch->b = src.edit.b;
+        preparingStems = true;
+        pool.addJob([this, batch, layers = src.layers, track = src.t] {
+            auto dir = storage().getChildFile("Drag").getChildFile(Uuid().toString());
+            bool ok = dir.createDirectory().wasOk();
+            for (int i = 0; ok && i < 4; ++i) {
+                if (closing) return;
+                auto& file = batch->files[i].path;
+                file = dir.getChildFile(safeName(track->title).substring(0, 100) + " - " + names[i] + ".wav");
+                ok = writeAudio(file, layers->audio[i], batch->a - layers->first,
+                                batch->b - batch->a, track->rate, 24);
+            }
+            batch->ready = ok;
+            post([this, batch] {
+                preparingStems = false;
+                if (!batch->matches(src)) return;
+                stemFiles = batch;
+                if (!batch->ready) status = "Cannot prepare stem WAVs. Check disk space and click Retry.";
+            });
+        });
+    }
     void prepareDrag() {
         if (!src.t || building || rendered || loading || changed < 0 ||
             Time::getMillisecondCounterHiRes() - changed < 380)
