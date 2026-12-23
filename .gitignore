@@ -4,3 +4,6 @@ dist/
 *.dmg
 __pycache__/
 *.spec
+
+release.tar.gz
+pack/

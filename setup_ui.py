@@ -11,20 +11,19 @@ data=(Path(os.environ["APPDATA"]) if win else home/"Library")/"WaveConvert"
 plugins=Path(os.environ["LOCALAPPDATA"])/"Programs/Common/VST3" if win else home/"Library/Audio/Plug-Ins/VST3"
 apps=Path(os.environ["LOCALAPPDATA"])/"Programs/WaveConvert" if win else home/"Applications"
 events=queue.Queue()
-import zipfile
+import tarfile
 scratch=tempfile.TemporaryDirectory()
 payload=Path(scratch.name)
-with zipfile.ZipFile(base/"release.zip") as archive:
-    for info in archive.infolist():
-        f=Path(archive.extract(info,payload))
-        if not win: f.chmod((info.external_attr>>16)&0o777 or 0o644)
+with tarfile.open(base/"release.tar.gz", "r:gz") as archive:
+    archive.extractall(payload, filter="data")
 
 def install_item(src,folder):
     folder.mkdir(parents=True,exist_ok=True)
     target=folder/src.name
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         new=Path(temp)/src.name
-        if src.is_dir(): shutil.copytree(src,new,symlinks=True)
+        if not win and src.is_dir(): subprocess.run(["ditto",src,new],check=True)
+        elif src.is_dir(): shutil.copytree(src,new,symlinks=True)
         else: shutil.copy2(src,new)
         backup=folder/(src.name+".previous")
         if target.is_symlink(): raise RuntimeError("Choose a destination without symbolic links.")
@@ -49,7 +48,7 @@ def worker(items,tools,stems):
         if tools:
             events.put(("progress","Installing audio tools…"))
             if win:
-                subprocess.run(["cmd.exe","/c","Tools.cmd"],cwd=base,check=True)
+                subprocess.run(["cmd.exe","/d","/c","Tools.cmd"],cwd=base,check=True,creationflags=subprocess.CREATE_NEW_CONSOLE)
             else:
                 folder=data/"tools"
                 brew=next((Path(prefix)/"brew" for prefix in ("/opt/homebrew/bin","/usr/local/bin") if (Path(prefix)/"brew").exists()),None)
@@ -65,7 +64,7 @@ def worker(items,tools,stems):
         if stems:
             events.put(("progress","Installing stems. Downloads can take several minutes…"))
             if win:
-                subprocess.run(["cmd.exe","/c","Setup-Stems.cmd"],cwd=base,check=True,creationflags=subprocess.CREATE_NEW_CONSOLE)
+                subprocess.run(["cmd.exe","/d","/c","Setup-Stems.cmd"],cwd=base,check=True,creationflags=subprocess.CREATE_NEW_CONSOLE)
             else:
                 py=next((Path(prefix)/("python3."+v) for v in ("12","11") for prefix in ("/opt/homebrew/bin","/usr/local/bin","/Library/Frameworks/Python.framework/Versions/3."+v+"/bin") if (Path(prefix)/("python3."+v)).exists()),None)
                 if not py: raise RuntimeError("Install Python 3.12 from python.org and retry stems.")
