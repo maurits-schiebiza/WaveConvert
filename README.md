@@ -54,4 +54,4 @@ The CMake build outputs are under `build/WaveConvert_artefacts/Release`. Run `py
 
 ## Troubleshooting
 
-If a plugin is missing, verify that the complete VST3 bundle was installed in a scanned folder. Close your DAW before updating the plugin. For stem setup failures, check the setup console and the worker log in WaveConvert's user data folder.
+If a plugin is missing, verify that the complete VST3 bundle was installed in a scanned folder. Close your DAW before updating the plugin. The installer shows a live activity log and a Copy log button. If a Windows copy makes no progress for 60 seconds, setup stops before replacing the existing plugin. Close your DAW, check destination permissions or change to a writable VST3 folder, then retry. For stem setup failures, use the activity log or the worker log in WaveConvert's user data folder.

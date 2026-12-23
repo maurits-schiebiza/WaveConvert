@@ -1,5 +1,8 @@
 """WaveConvert graphical installer. The binary payload is provided by package.py."""
 import math
+import multiprocessing as mp
+import time
+import uuid
 import os
 import queue
 import shutil
@@ -25,6 +28,8 @@ TEXT, MUTED, WHITE, INK = "#f4f4f4", "#a0a0a0", "#f7f7f7", "#101010"
 FONT = "Segoe UI" if WIN else "Helvetica Neue"
 EVENTS = queue.Queue()
 LOG = DATA / "setup.log"
+STOP = threading.Event()
+COPY_TIMEOUT = 60
 
 
 def report(stage, fraction, detail):
@@ -32,20 +37,66 @@ def report(stage, fraction, detail):
 
 
 def log(line):
-    with LOG.open("a", encoding="utf-8") as file:
-        file.write(str(line) + "\n")
+    line = time.strftime("%H:%M:%S") + "  " + str(line)
+    EVENTS.put(("log", line))
+    try:
+        with LOG.open("a", encoding="utf-8") as file:
+            file.write(line + "\n")
+    except OSError:
+        pass
+
+
+class Cancelled(Exception):
+    pass
+
+
+def check_cancel():
+    if STOP.is_set():
+        raise Cancelled("Setup cancelled. Completed components are kept.")
 
 
 def run_logged(args, stage, cwd=None):
     """Keep long optional downloads in the installer and record their messages."""
+    check_cancel()
     log("Running " + str(args[0]))
     options = dict(cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                    stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1)
     if WIN:
         options["creationflags"] = subprocess.CREATE_NO_WINDOW
+    if not WIN:
+        options["start_new_session"] = True
     with subprocess.Popen([str(a) for a in args], **options) as proc:
+        lines = queue.Queue()
+        def read_output():
+            try:
+                for line in proc.stdout:
+                    lines.put(line)
+            finally:
+                lines.put(None)
+        threading.Thread(target=read_output, daemon=True).start()
         fraction = 0.0
-        for line in proc.stdout:
+        while True:
+            if STOP.is_set():
+                log("Stopping dependency installer")
+                if WIN:
+                    subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                                   creationflags=subprocess.CREATE_NO_WINDOW,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    import signal
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                if proc.poll() is None:
+                    proc.kill()
+                raise Cancelled("Setup cancelled. Completed components are kept. Retry optional downloads if needed.")
+            try:
+                line = lines.get(timeout=.25)
+            except queue.Empty:
+                continue
+            if line is None:
+                break
             line = line.strip()
             if line:
                 log(line)
@@ -70,6 +121,7 @@ def extract_selected(destination, names, stage):
 
         def track(member, path):
             nonlocal copied
+            check_cancel()
             # This callback is called before each entry is extracted.
             report(stage, copied / total, "Unpacking " + Path(member.name).name)
             copied += member.size if member.isfile() else 0
@@ -79,48 +131,155 @@ def extract_selected(destination, names, stage):
     report(stage, 1, "Application files ready")
 
 
-def install_item(src, folder, stage):
-    folder.mkdir(parents=True, exist_ok=True)
-    target = folder / src.name
-    if target.is_symlink():
-        raise RuntimeError("Choose a destination without symbolic links.")
-    with tempfile.TemporaryDirectory(dir=folder) as temp:
-        new = Path(temp) / src.name
-        if not WIN and src.is_dir():
-            report(stage, 0, "Copying " + src.name)
-            subprocess.run(["ditto", src, new], check=True)
+def copy_stage_child(src, folder, staging, pipe):
+    """Only prepares a new bundle. Never touches the installed plugin."""
+    def send(fraction, text):
+        pipe.send(("progress", fraction, text))
+    try:
+        send(0, "Opening destination " + str(folder))
+        folder.mkdir(parents=True, exist_ok=True)
+        if not src.exists():
+            raise FileNotFoundError("Missing installer payload: " + str(src))
+        send(0, "Creating a temporary installation folder")
+        staging.mkdir()
+        new = staging / src.name
+        send(0, "Checking files to copy")
+        files = [p for p in src.rglob("*") if p.is_file() and not p.is_symlink()] if src.is_dir() else [src]
+        total = sum(p.stat().st_size for p in files) or 1
+        copied = 0
+
+        def copy_progress(source, destination):
+            nonlocal copied
+            source, destination = Path(source), Path(destination)
+            send(.95*copied/total, "Copying " + source.name)
+            with source.open("rb") as reader, destination.open("xb") as writer:
+                while chunk := reader.read(1024*1024):
+                    writer.write(chunk)
+                    copied += len(chunk)
+                    send(.95*copied/total, "Copying " + source.name +
+                         f" ({copied/1024/1024:.1f} / {total/1024/1024:.1f} MB)")
+            shutil.copystat(source, destination, follow_symlinks=False)
+            return str(destination)
+
+        if src.is_dir():
+            shutil.copytree(src, new, symlinks=True, copy_function=copy_progress)
         else:
-            files = [p for p in src.rglob("*") if p.is_file() and not p.is_symlink()] if src.is_dir() else [src]
-            total = sum(p.stat().st_size for p in files) or 1
-            copied = 0
+            copy_progress(src, new)
+        pipe.send(("done", .95, "Files staged"))
+    except Exception as exc:
+        try:
+            if staging.exists():
+                shutil.rmtree(staging)
+        except OSError:
+            pass
+        pipe.send(("error", 0, str(exc)))
+    finally:
+        pipe.close()
 
-            def copy_progress(source, destination):
-                nonlocal copied
-                source = Path(source)
-                result = shutil.copy2(source, destination)
-                copied += source.stat().st_size
-                report(stage, copied / total * .95, "Copying " + source.name)
-                return result
 
-            if src.is_dir():
-                shutil.copytree(src, new, symlinks=True, copy_function=copy_progress)
-            else:
-                copy_progress(src, new)
+def stage_windows(src, folder, staging, stage):
+    """A blocked filesystem call cannot hold the installer open indefinitely."""
+    ctx = mp.get_context("spawn")
+    reader, sender = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=copy_stage_child, args=(src, folder, staging, sender))
+    try:
+        proc.start()
+    except Exception:
+        reader.close()
+        sender.close()
+        raise
+    sender.close()
+    last_activity = time.monotonic()
+    last_detail = "Opening destination"
+    staged = False
+    try:
+        while True:
+            check_cancel()
+            if reader.poll(.25):
+                try:
+                    kind, fraction, detail = reader.recv()
+                except EOFError:
+                    raise RuntimeError("Copy process stopped before the plugin was installed.")
+                last_activity = time.monotonic()
+                if detail != last_detail:
+                    log(detail)
+                last_detail = detail
+                report(stage, fraction, detail)
+                if kind == "done":
+                    proc.join(5)
+                    staged = True
+                    return
+                if kind == "error":
+                    raise RuntimeError(f"Unable to copy the plugin to {folder}. {detail}. "
+                                       "Check folder permissions and close your DAW before retrying.")
+            elif not proc.is_alive():
+                raise RuntimeError("Copy process stopped before the plugin was installed.")
+            elif time.monotonic() - last_activity >= COPY_TIMEOUT:
+                raise RuntimeError(f"No file-copy progress for {COPY_TIMEOUT} seconds in {folder}. "
+                                   f"Last operation: {last_detail}. "
+                                   "Check drive access and folder permissions, then retry or select another folder.")
+    finally:
+        reader.close()
+        if proc.is_alive():
+            proc.terminate()
+            proc.join(3)
+        else:
+            proc.join()
+        if not staged:
+            log("Copy stopped before replacing the installed plugin. If present, the temporary folder can be removed: " + str(staging))
+
+
+def install_item(src, folder, stage):
+    target = folder / src.name
+    staging = folder / (".waveconvert-setup-" + uuid.uuid4().hex)
+    new = staging / src.name
+    check_cancel()
+    if WIN:
+        stage_windows(src, folder, staging, stage)
+    else:
+        report(stage, 0, "Opening destination " + str(folder))
+        folder.mkdir(parents=True, exist_ok=True)
+        staging.mkdir()
+        report(stage, 0, "Copying " + src.name)
+        subprocess.run(["ditto", src, new], check=True)
+
+    # The existing bundle is moved only after the new copy is complete.
+    try:
+        check_cancel()
+        if target.is_symlink():
+            raise RuntimeError("Choose a destination without symbolic links.")
         backup = folder / (src.name + ".previous")
+        moved_previous = False
         if target.exists():
             index = 1
             while backup.exists():
                 index += 1
                 backup = folder / (src.name + ".previous" + str(index))
-            target.rename(backup)
+            report(stage, .95, "Backing up the previous version")
+            log("Backing up " + str(target) + " to " + str(backup))
+            try:
+                target.rename(backup)
+                moved_previous = True
+            except OSError as exc:
+                raise RuntimeError(f"Cannot replace {target}. Close FL Studio and other DAWs "
+                                   f"and check folder access. {exc}") from exc
+        report(stage, .98, "Activating the new plugin")
+        log("Installing staged files at " + str(target))
         try:
             new.rename(target)
         except Exception:
-            if backup.exists():
+            if moved_previous and backup.exists() and not target.exists():
                 backup.rename(target)
             raise
+    finally:
+        # Only the installer-owned staging directory can be removed.
+        try:
+            shutil.rmtree(staging)
+        except OSError as exc:
+            log("Temporary folder could not be removed: " + str(exc))
     report(stage, 1, src.name + " installed")
-
+    log(src.name + " installed")
+    EVENTS.put(("component_done", src.name))
 
 def install_tools(stage):
     if WIN:
@@ -169,6 +328,7 @@ def worker(items, tools, stems, device):
     try:
         DATA.mkdir(parents=True, exist_ok=True)
         LOG.write_text("WaveConvert Setup\n", encoding="utf-8")
+        log("Setup started")
         stage = 0
         with tempfile.TemporaryDirectory() as temp:
             payload = Path(temp)
@@ -184,11 +344,13 @@ def worker(items, tools, stems, device):
                 report(stage, 0, "Downloading audio tools…")
                 install_tools(stage)
                 report(stage, 1, "YouTube tools installed")
+                EVENTS.put(("component_done", "tools"))
                 stage += 1
             if stems:
                 report(stage, 0, "Installing separation dependencies and models…")
                 install_stems(stage, device)
                 report(stage, 1, "Stem separation installed")
+                EVENTS.put(("component_done", "stems"))
         EVENTS.put(("done", None))
     except Exception as exc:
         try:
@@ -213,6 +375,9 @@ class Installer:
         self.device = tk.StringVar(value="C")
         self.busy = False
         self.progress = 0.0
+        self.log_lines = []
+        self.completed_components = set()
+        self.last_activity = time.monotonic()
         self.detail = tk.StringVar()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
         self.header()
@@ -419,6 +584,10 @@ class Installer:
             self.tasks.append("Stem separation")
         self.busy = True
         self.progress = 0.0
+        self.log_lines = []
+        self.completed_components = set()
+        self.last_activity = time.monotonic()
+        STOP.clear()
         self.progress_page()
         threading.Thread(target=worker,
                          args=(items, self.tools.get(), self.stems.get(), self.device.get()),
@@ -429,7 +598,7 @@ class Installer:
         self.clear()
         self.root.unbind("<MouseWheel>")
         self.label(self.body, "Installing WaveConvert", 26, bold=True).pack(fill="x")
-        self.label(self.body, "You can leave this window open while setup completes.", 11, MUTED).pack(fill="x", pady=(4, 26))
+        self.label(self.body, "You can leave this window open while setup completes.", 11, MUTED).pack(fill="x", pady=(4, 16))
         p = tk.Frame(self.body, bg=BG)
         p.pack(fill="x")
         self.stage_title = self.label(p, "Preparing…", 13, bold=True)
@@ -447,17 +616,21 @@ class Installer:
         self.task_labels = []
         for i, name in enumerate(self.tasks):
             row = tk.Frame(card, bg=PANEL)
-            row.pack(fill="x", padx=16, pady=12)
+            row.pack(fill="x", padx=16, pady=7)
             self.label(row, name, 11, bg=PANEL).pack(side="left")
             state = self.label(row, "Waiting", 10, MUTED, bg=PANEL)
             state.pack(side="right")
             self.task_labels.append(state)
             if i != len(self.tasks) - 1:
                 tk.Frame(card, height=1, bg=LINE).pack(fill="x", padx=16)
-        self.label(self.footer, "Progress is based on installation steps. Downloads may take longer.",
-                   color=MUTED, size=10, wraplength=440).pack(side="left", fill="x", expand=True)
-        ttk.Button(self.footer, text="View log", style="Quiet.TButton",
-                   command=self.open_log).pack(side="right")
+        self.log_panel()
+        self.elapsed = self.label(self.footer, "Working…", 10, MUTED)
+        self.elapsed.pack(side="left")
+        self.cancel_button = ttk.Button(self.footer, text="Cancel", style="Quiet.TButton",
+                                        command=self.request_cancel)
+        self.cancel_button.pack(side="right")
+        ttk.Button(self.footer, text="Copy log", style="Quiet.TButton",
+                   command=self.copy_log).pack(side="right", padx=(0, 8))
 
     def draw_progress(self):
         width = self.bar.winfo_width()
@@ -467,6 +640,7 @@ class Installer:
             self.bar.create_rectangle(0, 2, width*self.progress/100, 8, fill=WHITE, outline="")
 
     def update_progress(self, stage, fraction, detail):
+        self.last_activity = time.monotonic()
         self.progress = max(self.progress, min(99, 100*(stage+fraction)/len(self.tasks)))
         self.percent.configure(text=f"{math.floor(self.progress)}%")
         self.stage_title.configure(text=self.tasks[stage])
@@ -477,41 +651,96 @@ class Installer:
             label.configure(text="Done" if done else "Working…" if i == stage else "Waiting",
                             fg=TEXT if i <= stage else MUTED)
 
+    def append_log(self, line):
+        self.log_lines.append(line)
+        box = getattr(self, "log_box", None)
+        if box is None or not box.winfo_exists():
+            return
+        box.configure(state="normal")
+        box.insert("end", line + "\n")
+        box.see("end")
+        box.configure(state="disabled")
+
+    def log_panel(self):
+        heading = tk.Frame(self.body, bg=BG)
+        heading.pack(fill="x", pady=(14, 6))
+        self.label(heading, "ACTIVITY", 10, MUTED, True).pack(side="left")
+        frame = tk.Frame(self.body, bg=FIELD, highlightbackground=LINE, highlightthickness=1)
+        frame.pack(fill="both", expand=True)
+        self.log_box = tk.Text(frame, height=4, bg=FIELD, fg=MUTED,
+                               insertbackground=TEXT, selectbackground="#444444",
+                               font=("Consolas" if WIN else "Menlo", 9),
+                               borderwidth=0, highlightthickness=0, padx=10, pady=8,
+                               wrap="word")
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=self.log_box.yview,
+                               style="Dark.Vertical.TScrollbar")
+        self.log_box.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.log_box.pack(side="left", fill="both", expand=True)
+        self.log_box.insert("end", "\n".join(self.log_lines) + "\n")
+        self.log_box.see("end")
+        self.log_box.configure(state="disabled")
+
+    def copy_log(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append("\n".join(self.log_lines))
+
+    def request_cancel(self):
+        if self.busy:
+            STOP.set()
+            self.cancel_button.configure(text="Stopping…", state="disabled")
+            self.detail.set("Stopping at the next safe point…")
+
     def poll(self):
-        while not EVENTS.empty():
-            kind, value = EVENTS.get()
+        # Keep the UI responsive even if a subprocess produces many log lines.
+        for _ in range(120):
+            try:
+                kind, value = EVENTS.get_nowait()
+            except queue.Empty:
+                break
             if kind == "progress":
                 self.update_progress(*value)
+            elif kind == "log":
+                self.append_log(value)
+            elif kind == "component_done":
+                self.completed_components.add(value)
             elif kind in ("done", "error"):
                 self.busy = False
                 self.result_page(value if kind == "error" else None)
                 return
+        idle = int(time.monotonic() - self.last_activity)
+        self.elapsed.configure(text=(f"No new activity for {idle}s" if idle >= 5 else "Working…"))
         self.root.after(80, self.poll)
+
+    def retry(self):
+        for _, name, selected, _ in self.rows:
+            if name in self.completed_components:
+                selected.set(False)
+        if "tools" in self.completed_components:
+            self.tools.set(False)
+        if "stems" in self.completed_components:
+            self.stems.set(False)
+        self.config_page()
 
     def result_page(self, error):
         self.clear()
         self.label(self.body, "Installation complete" if not error else "Installation paused", 26, bold=True).pack(fill="x")
         message = ("WaveConvert is ready. Open your DAW and scan your plugin folders."
                    if not error else error + "\n\nCompleted components are kept. Retry the unfinished options.")
-        self.label(self.body, message, 12, MUTED, wraplength=650).pack(fill="x", pady=(12, 26))
+        self.label(self.body, message, 12, MUTED, wraplength=650).pack(fill="x", pady=(12, 16))
         if not error:
             badge = tk.Frame(self.body, bg=PANEL, highlightbackground=LINE, highlightthickness=1)
             badge.pack(fill="x")
             self.label(badge, "100%  ·  Installed", 16, bold=True, bg=PANEL).pack(padx=18, pady=18, anchor="w")
-        ttk.Button(self.footer, text="View log", style="Quiet.TButton", command=self.open_log).pack(side="left")
+        self.log_panel()
+        ttk.Button(self.footer, text="Copy log", style="Quiet.TButton", command=self.copy_log).pack(side="left")
         ttk.Button(self.footer, text="Back to setup" if error else "Done", style="Primary.TButton",
-                   command=self.config_page if error else self.root.destroy).pack(side="right")
-
-    def open_log(self):
-        if not LOG.exists():
-            return
-        if WIN:
-            os.startfile(str(LOG))
-        else:
-            subprocess.Popen(["open", "-t", str(LOG)])
+                   command=self.retry if error else self.root.destroy).pack(side="right")
 
     def close(self):
-        if not self.busy:
+        if self.busy:
+            self.request_cancel()
+        else:
             self.root.destroy()
 
     def run(self):
@@ -519,4 +748,5 @@ class Installer:
 
 
 if __name__ == "__main__":
+    mp.freeze_support()
     Installer().run()
