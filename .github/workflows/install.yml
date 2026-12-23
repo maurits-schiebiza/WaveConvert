@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-26]
+        os: [windows-latest, macos-14]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -22,10 +22,7 @@ jobs:
         if: runner.os == 'Windows'
         with:
           python-version: '3.12'
-      - name: Confirm native Apple Silicon runner
-        if: runner.os == 'macOS'
-        run: test "$(uname -m)" = arm64
-      - name: Install universal2 Python for macOS packaging
+      - name: Install Python for macOS packaging
         if: runner.os == 'macOS'
         run: |
           curl --fail --location --retry 3 https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg -o "$RUNNER_TEMP/python.pkg"
@@ -42,14 +39,14 @@ jobs:
       - if: runner.os == 'Windows'
         run: cmake -S . -B build -A x64
       - if: runner.os == 'macOS'
-        run: cmake -S . -B build -G Xcode -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+        run: cmake -S . -B build -G Xcode -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DCMAKE_OSX_ARCHITECTURES=arm64
       - run: cmake --build build --config Release --parallel 3
       - name: Package Windows installer
         if: runner.os == 'Windows'
         run: python package.py
-      - name: Package universal macOS installer
+      - name: Package macOS ARM64 installer
         if: runner.os == 'macOS'
-        run: python package.py --universal2
+        run: python package.py
       - uses: actions/upload-artifact@v4
         with:
           name: WaveConvert-${{ runner.os }}
