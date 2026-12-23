@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel]
+        os: [windows-latest, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -22,6 +22,9 @@ jobs:
         if: runner.os == 'Windows'
         with:
           python-version: '3.12'
+      - name: Confirm native Apple Silicon runner
+        if: runner.os == 'macOS'
+        run: test "$(uname -m)" = arm64
       - name: Install universal2 Python for macOS packaging
         if: runner.os == 'macOS'
         run: |

@@ -47,7 +47,7 @@ Use only audio you have permission to download and use.
 GitHub Actions compiles the software and packages the compiled binaries. Run **Build WaveConvert installers** from the Actions tab. A push to main also starts a build, and a `v*` tag builds and attaches installers to a GitHub Release.
 
 - Windows: MSVC C++ development tools, CMake and Windows SDK.
-- Mac: Xcode and CMake. CI uses an Intel runner and cross-compiles both architectures. For a local universal build, configure CMake with `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`, install universal2 Python 3.12 from python.org, and run `python package.py --universal2` after compiling.
+- Mac: Xcode and CMake. CI uses an Apple Silicon runner and builds native ARM64 and Intel binaries. For a local universal build, configure CMake with `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`, install universal2 Python 3.12 from python.org, and run `python package.py --universal2` after compiling.
 - Packaging: Python 3.12 and `python -m pip install -r requirements-build.txt`.
 
 The CMake build outputs are under `build/WaveConvert_artefacts/Release`. Run `python package.py` on the same platform after the build to create its installer.
