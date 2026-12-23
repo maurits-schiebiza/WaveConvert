@@ -103,6 +103,11 @@ struct Workspace : Component, private Timer, public TooltipClient {
     Box ruler{26, 144, 848, 24}, wave{26, 168, 848, 139}, nav{26, 316, 848, 36};
     int left = 0, span = 0, anchor = 0, navLeft = 0, param = -1, editing = -1, grid = 0;
     double initial = 0, tab = 0;
+    Box dragBounds;
+    int dragPixels = 0, gainAxis = 0;
+    static int precisionZone(Box r, int x) {
+        return jlimit(0, 2, (x - r.getX()) * 3 / jmax(1, r.getWidth()));
+    }
     bool zero = false, mouseHeld = false;
     int scrubResume = 0, lastDragY = 0;
     int dragStemIndex = -1;
@@ -501,7 +506,8 @@ struct Workspace : Component, private Timer, public TooltipClient {
     }
     void mouseWheelMove(const MouseEvent &e, const MouseWheelDetails &d) override {
         if (auto h = find(e.getPosition()); h && h->param == 4 && d.deltaY != 0) {
-            assign(4, tempo() + (d.deltaY > 0 ? 1. : -1.) * (e.mods.isShiftDown() ? .1 : 1.));
+            const int zone = jmin(2, precisionZone(h->rect, e.x) + int(e.mods.isShiftDown()));
+            assign(4, tempo() + (d.deltaY > 0 ? 1. : -1.) * std::pow(.1, zone));
             return;
         }
         if (!n() || !span || mode != idle ||
@@ -525,6 +531,13 @@ struct Workspace : Component, private Timer, public TooltipClient {
         if (auto h = find(e.getPosition())) {
             if (h->param >= 0 && n()) {
                 param = h->param;
+                dragBounds = h->rect;
+                dragPixels = 0;
+                gainAxis = 0;
+                if (param >= 10) {
+                    dragBounds = dragBounds.withLeft(441);
+                    if (e.x >= 441) gainAxis = 1;
+                }
                 initial = value(param);
                 lastDragY = e.y;
                 if (e.getNumberOfClicks() > 1) {
@@ -605,16 +618,27 @@ struct Workspace : Component, private Timer, public TooltipClient {
         int f = frame(e.x);
         switch (mode) {
         case adjust: {
-            constexpr double steps[] = {.003, .003, .003, .25,  .1,   .05,  .1,
-                                        .25,  .25,  .003, .075, .075, .075, .075};
-            if (param >= 10 &&
-                std::abs(e.getDistanceFromDragStartX()) > std::abs(e.getDistanceFromDragStartY())) {
+            if (param >= 10 && gainAxis == 0) {
+                if (e.getDistanceFromDragStart() < 3) break;
+                gainAxis = std::abs(e.getDistanceFromDragStartX()) > std::abs(e.getDistanceFromDragStartY()) ? 2 : 1;
+            }
+            if (param >= 10 && gainAxis == 2) {
                 assign(param, 66. * (e.x - 235) / 198. - 60);
                 break;
             }
-            initial += (lastDragY - e.y) * steps[param] * (e.mods.isShiftDown() ? .1 : 1.);
+            int zone = jmin(2, precisionZone(dragBounds, e.x) + int(e.mods.isShiftDown()));
+            const bool timeField = param <= 2 || param == 9;
+            const int pixels = param == 5 ? (8 << zone) : param == 3 ? (3 << zone) : 6;
+            const double step = (param == 5 || param == 3) ? 1. :
+                                (timeField ? .1 : (param == 7 || param == 8) ? 10. : 1.) * std::pow(.1, zone);
+            dragPixels += lastDragY - e.y;
             lastDragY = e.y;
-            assign(param, initial);
+            int ticks = dragPixels / pixels;
+            if (ticks) {
+                dragPixels %= pixels;
+                assign(param, initial + ticks * step);
+                initial = value(param);
+            }
             break;
         }
         case seek:
@@ -772,7 +796,27 @@ struct Workspace : Component, private Timer, public TooltipClient {
     void paint(Graphics &g) override {
         sync();
         controls.clear();
-        g.fillAll(ink);
+        ColourGradient backdrop(Colour(0xff28292c), 80.f, -80.f, Colour(0xff09090b), 690.f, 690.f, false);
+        backdrop.addColour(.53, Colour(0xff141416));
+        g.setGradientFill(backdrop);
+        g.fillAll();
+        auto glass = [&](Box box, float radius, bool bright = false, bool hot = false) {
+            Graphics::ScopedSaveState save(g);
+            auto r = box.toFloat().reduced(.6f);
+            float x = r.getX(), y = r.getY(), bottom = r.getBottom();
+            g.setColour(Colours::black.withAlpha(.22f));
+            g.fillRoundedRectangle(r.translated(0.f, 1.5f), radius);
+            ColourGradient fill(white.withAlpha(bright ? .99f : hot ? .22f : .125f), x, y,
+                                white.withAlpha(bright ? .79f : hot ? .12f : .06f), x, bottom, false);
+            fill.addColour(.65, white.withAlpha(bright ? .86f : hot ? .105f : .046f));
+            g.setGradientFill(fill);
+            g.fillRoundedRectangle(r, radius);
+            ColourGradient rim(white.withAlpha(bright ? .95f : .37f), x, y,
+                               white.withAlpha(.17f), x, bottom, false);
+            rim.addColour(.45, white.withAlpha(.075f));
+            g.setGradientFill(rim);
+            g.drawRoundedRectangle(r, radius, 1.f);
+        };
         const auto edit = current();
         bool loaded = n() > 0;
         bool playing, loop;
@@ -801,13 +845,8 @@ struct Workspace : Component, private Timer, public TooltipClient {
         auto button = [&](Box r, String text, std::function<void()> fn, bool active = false,
                           bool enabled = true, String tip = String()) {
             bool over = r.contains(mouse) && enabled;
-            auto bg = active ? white : Colour(0xff242424);
-            round(r, enabled ? (over ? (active ? white.darker(.1f) : tile.brighter(.11f)) : bg)
-                             : tile.darker(.35f));
-            if (enabled && !active) {
-                g.setColour(over ? dim : Colour(0xff515151));
-                g.drawRoundedRectangle(r.toFloat().reduced(.5f), 6, 1);
-            }
+            if (enabled) glass(r, jmin(15.f, r.getHeight() * .36f), active, over);
+            else round(r, white.withAlpha(.04f), 12);
             label(text, r, 16, enabled ? (active ? ink : white) : dim.darker(.25f), Justification::centred,
                   active);
             if (enabled)
@@ -822,7 +861,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
                   Justification::centredLeft, false, true);
             if (enabled)
                 controls.push_back(
-                    {r, "Drag vertically, Shift for fine control, double-click to type", {}, id});
+                    {r, "Drag up/down. Left for coarse, right for fine. Double-click to type.", {}, id});
         };
         for (int i = 0; i < 6; ++i) {
             int h[] = {9, 20, 30, 17, 25, 11};
@@ -844,16 +883,19 @@ struct Workspace : Component, private Timer, public TooltipClient {
         auto icon = [&](Box r, int kind, String tip, std::function<void()> action, bool on = false) {
             bool hot = r.contains(mouse);
             if (on || hot)
-                round(r, on ? white : tile, 7);
+                glass(r, 13, on, hot);
             glyph(g, r, kind, on ? ink : hot ? white : dim);
             controls.push_back({r, tip, action});
         };
-        rule(59);
+        glass({320, 7, 262, 44}, 22);
+        glass({324 + roundToInt(tab * 128), 11, 126, 36}, 18, false, true);
         for (int i = 0; i < 2; ++i) {
             Box bounds{323 + i * 128, 9, 128, 40};
-            plain(bounds, i ? "Separation" : "Export", [this, i] { kit=false; s.split = i != 0; }, int(s.split) == i);
+            bool selected = int(s.split) == i;
+            label(i ? "Separation" : "Export", bounds, 17, selected || bounds.contains(mouse) ? white : dim,
+                  Justification::centred, selected);
+            controls.push_back({bounds, {}, [this, i] { kit=false; s.split = i != 0; }});
         }
-        round({339 + roundToInt(tab * 128), 57, 96, 3}, white, 1);
         if (!s.loading && !s.separating) {
             icon({730, 10, 38, 38}, History, "Recent imports", [this] { recent(); });
             if (loaded)
@@ -896,11 +938,27 @@ struct Workspace : Component, private Timer, public TooltipClient {
         } else {
             label(s.src.t->title + (edit.mix ? edit.suffix() : String()), {26, 73, 581, 52}, 23, white,
                   Justification::centredLeft, true);
-            label(s.src.t->estimate.replace("Est.  ", "").replace("    /    ", "   /   "), {615, 73, 259, 52},
-                  17, dim, Justification::centredRight);
+            const auto info = s.src.t->estimate.replace("Est.  ", "");
+            const auto bpm = info.upToFirstOccurrenceOf(" BPM", false, false).trim();
+            const auto key = info.fromLastOccurrenceOf("/", false, false).trim();
+            const bool hasTempo = bpm.getIntValue() > 0;
+            const bool hasKey = key.isNotEmpty() && key != "--";
+            if (hasTempo || hasKey) {
+                int x = hasTempo && hasKey ? 666 : 770;
+                glass({x, 80, 874 - x, 38}, 19);
+                if (hasTempo) {
+                    glyph(g, {x+9, 87, 24, 24}, Metro, dim);
+                    label(bpm + " BPM", {x+35, 80, 67, 38}, 16, white, Justification::centred, true);
+                }
+                if (hasTempo && hasKey) divider(770, 90, 18);
+                if (hasKey) {
+                    label("Key", {782, 80, 28, 38}, 15, dim);
+                    label(key, {812, 80, 55, 38}, 16, white, Justification::centred, true);
+                }
+            }
         }
-        round(wave, Colour(0xff151515), 5);
-        round(nav, Colour(0xff191919), 5);
+        glass(wave, 12);
+        glass(nav, 10);
         if(loaded&&reveal<1.f){
             for(int i=0;i<848;++i){
                 float h=1+float(std::sin(i*MathConstants<double>::pi/847.))*(6+9*std::abs(std::sin(i*.33f)));
@@ -1001,6 +1059,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
                 label(s.status, {26, 368, 848, 60}, 16, dim, Justification::centred);
             return;
         }
+        glass({14, 363, 872, 60}, 28);
         Box playBox(26, 372, 42, 42);
         g.setColour(playBox.contains(mouse) ? dim : white);
         g.fillEllipse(playBox.toFloat());
@@ -1033,7 +1092,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
         label(String(tempo(), 2) + " BPM", tempoControl, 16, s.clickOn ? white : dim, Justification::centred,
               false, true);
         controls.push_back(
-            {tempoControl, "BPM: drag or scroll, Shift for fine control, double-click to type", {}, 4});
+            {tempoControl, "Drag or scroll: left 1 BPM, middle 0.1, right 0.01. Double-click to type.", {}, 4});
         divider(465, 380, 26);
         Box volume(479, 375, 94, 36);
         if (volume.contains(mouse))
@@ -1048,7 +1107,6 @@ struct Workspace : Component, private Timer, public TooltipClient {
             view(e.a - pad, e.length() + 2 * pad);
         });
         icon({836, 374, 38, 38}, Fit, "Fit entire track", [this] { view(0, n()); });
-        rule(432);
         if(s.rhythm.drums)
             button({600,376,126,34},"Drums",[this]{kit=!kit;},kit);
         if(kit){
@@ -1136,7 +1194,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
                     controls.push_back({bar,"Drag midpoint between 25% and 75%",[this]{warpDrag=true;}});
                 }
                 field({26, 493, 100, 43}, "Pitch", 5, String(edit.pitch) + " st", loaded);
-                field({134, 493, 102, 43}, "Tempo", 6, String(edit.speed * 100, 1) + "%", loaded);
+                field({134, 493, 102, 43}, "Tempo", 6, String(edit.speed * 100, 2) + "%", loaded);
                 field({244, 493, 118, 43}, "Fade in", 7, String(value(7), 1) + " ms", loaded);
                 field({370, 493, 118, 43}, "Fade out", 8, String(value(8), 1) + " ms", loaded);
                 button(
@@ -1181,12 +1239,15 @@ struct Workspace : Component, private Timer, public TooltipClient {
         } else {
             bool available = s.src.layers && edit.a >= s.src.layers->first && edit.b <= s.src.layers->last;
             if (s.separating) {
-                label("Separating stems", {26, 467, 520, 36}, 22, white, Justification::centredLeft, true);
-                label(StringArray{"Fast", "High", "Ultra"}[s.quality] +
-                          String(s.region ? "   /   Selection" : "   /   Full track"),
-                      {26, 505, 530, 32}, 16, dim);
+                glass({14, 448, 872, 169}, 22);
+                label("Separating stems", {36, 466, 520, 36}, 23, white, Justification::centredLeft, true);
+                label(StringArray{"Fast", "High", "Ultra"}[s.quality] + " quality",
+                      {36, 504, 104, 30}, 17, dim);
+                g.setColour(dim);
+                g.fillEllipse(143.f, 517.f, 4.f, 4.f);
+                label(s.region ? "Selection" : "Full track", {158, 504, 190, 30}, 17, dim);
                 button(
-                    {745, 480, 129, 40}, s.cancel ? "Cancelling" : "Cancel", [this] { s.cancel = true; },
+                    {751, 478, 113, 40}, s.cancel ? "Cancelling" : "Cancel", [this] { s.cancel = true; },
                     false, !s.cancel);
             } else if (!available || settings) {
                 label("Audio range", {26, 457, 320, 27}, 16, dim);
@@ -1248,7 +1309,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
                     int filled = roundToInt((edit.db[i] + 60) * 198. / 66);
                     round({235, y + 20, filled, 3}, white);
                     round({230 + filled, y + 15, 10, 13}, white, 4);
-                    label(String(edit.db[i], 1) + " dB", {441, y, 87, 43}, 16, white,
+                    label(String(edit.db[i], 2) + " dB", {441, y, 87, 43}, 16, white,
                           Justification::centredRight, false, true);
                     controls.push_back(
                         {{224, y + 1, 306, 41}, "Drag level or double-click to type", {}, 10 + i});
@@ -1273,7 +1334,7 @@ struct Workspace : Component, private Timer, public TooltipClient {
                   : measured ? s.stage.fromFirstOccurrenceOf("|", false, false)
                                    .upToFirstOccurrenceOf("   /   Chunk", false, false)
                              : s.stage,
-                  {26, progressY, 568, 27}, 16, white);
+                  {36, progressY, 558, 27}, 16, white);
             String timing = (measured ? String(pct) + "%   " : "") +
                             clockText(elapsed).upToFirstOccurrenceOf(".", false, false);
             if (measured && pct >= 3 && pct < 100 && s.computeStart > 0) {
@@ -1282,12 +1343,12 @@ struct Workspace : Component, private Timer, public TooltipClient {
                 timing +=
                     "   ~" + clockText(jmin(eta, 86400.)).upToFirstOccurrenceOf(".", false, false) + " left";
             }
-            label(timing, {600, progressY, 274, 27}, 16, white, Justification::centredRight, false, true);
-            round({26, progressY + 33, 848, 4}, line, 2);
+            label(timing, {600, progressY, 264, 27}, 16, white, Justification::centredRight, false, true);
+            round({36, progressY + 33, 828, 5}, white.withAlpha(.13f), 2.5f);
             if (measured)
-                round({26, progressY + 33, roundToInt(pct * 8.48), 4}, white, 2);
+                round({36, progressY + 33, roundToInt(jlimit(0,100,pct) * 8.28), 5}, white, 2.5f);
             else
-                round({26 + int(Time::getMillisecondCounter() % 1800) * 720 / 1800, progressY + 33, 128, 4},
+                round({36 + roundToInt(350. * (1. - std::cos(Time::getMillisecondCounterHiRes() * .003))), progressY + 33, 128, 5},
                       white, 2);
         } else {
             label(s.status, {26, 637, 848, 36}, 16, dim);

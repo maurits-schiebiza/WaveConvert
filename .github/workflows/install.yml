@@ -10,53 +10,31 @@ jobs:
   package:
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        if: runner.os == 'Windows'
         with:
           python-version: '3.12'
-      - name: Install Python for macOS packaging
-        if: runner.os == 'macOS'
-        run: |
-          curl --fail --location --retry 3 https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg -o "$RUNNER_TEMP/python.pkg"
-          pkgutil --check-signature "$RUNNER_TEMP/python.pkg"
-          sudo installer -pkg "$RUNNER_TEMP/python.pkg" -target /
-          /Library/Frameworks/Python.framework/Versions/3.12/bin/python3.12 -m venv "$RUNNER_TEMP/waveconvert-python"
-          echo "$RUNNER_TEMP/waveconvert-python/bin" >> "$GITHUB_PATH"
       - name: Install packaging dependencies
         run: python -m pip install -r requirements-build.txt
       - name: Validate packaging environment
         run: |
           python -m PyInstaller --version
           python -c "import tkinter; print('Tk', tkinter.TkVersion)"
-      - if: runner.os == 'Windows'
-        run: cmake -S . -B build -A x64
-      - if: runner.os == 'macOS'
-        run: cmake -S . -B build -G Xcode -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 -DCMAKE_OSX_ARCHITECTURES=arm64
+      - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release --parallel 3
       - name: Package Windows installer
-        if: runner.os == 'Windows'
-        run: python package.py
-      - name: Package macOS ARM64 installer
-        if: runner.os == 'macOS'
         run: python package.py
       - uses: actions/upload-artifact@v4
         with:
           name: WaveConvert-${{ runner.os }}
           path: |
             dist/*.exe
-            *.dmg
           if-no-files-found: error
       - if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.exe
-            *.dmg

@@ -9,7 +9,7 @@ Open the [Releases page](https://github.com/maurits-schiebiza/WaveConvert/releas
 | Platform | Installer | Formats |
 | --- | --- | --- |
 | Windows x64 | `WaveConvert Setup.exe` | VST3, standalone |
-| macOS Apple Silicon | `WaveConvert.dmg` | VST3, Audio Unit, standalone |
+| macOS Apple Silicon (local build only) | `WaveConvert.dmg` | VST3, Audio Unit, standalone |
 
 These installers contain precompiled plugin and application binaries. The core installation does not need Visual Studio, CMake, Xcode or Python. Development builds are unsigned; the OS may require confirmation before opening them.
 
@@ -36,7 +36,7 @@ Select Audio Unit in the macOS installer. Create a software instrument track and
 
 - Import local audio or a supported URL. Leading and trailing silence is detected automatically.
 - Drag the start and end handles, zoom or move the overview strip. Auto trim restores detected markers.
-- Use Space to play/stop when the plugin has keyboard focus. Set the BPM and use the metronome or editable drum patterns.
+- Use Space to play/stop when the plugin has keyboard focus. Drag BPM vertically on the left, middle or right for steps of 1, 0.1 or 0.01 BPM. Set the BPM and use the metronome or editable drum patterns.
 - Select Export → Sound for Music, Drums, Tape or Warp stretching. Warp has one adjustable midpoint.
 - Export a 24-bit WAV or drag the prepared clip into the DAW. In Separation, drag **Drag** beside a stem or **Drag all stems** into the DAW. Each 24-bit WAV covers the current selection at original speed and level, before mixer and export effects. If your DAW only accepts one file per drop, use the individual controls.
 
@@ -47,7 +47,7 @@ Use only audio you have permission to download and use.
 GitHub Actions compiles the software and packages the compiled binaries. Run **Build WaveConvert installers** from the Actions tab. A push to main also starts a build, and a `v*` tag builds and attaches installers to a GitHub Release.
 
 - Windows: MSVC C++ development tools, CMake and Windows SDK.
-- Mac: Xcode and CMake. CI uses an Apple Silicon runner and builds native ARM64 binaries. For a local universal build, configure CMake with `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`, install universal2 Python 3.12 from python.org, and run `python package.py --universal2` after compiling.
+- Mac: Xcode and CMake. GitHub Actions currently builds Windows only. Mac builds are local. For a local universal build, configure CMake with `-DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"`, install universal2 Python 3.12 from python.org, and run `python package.py --universal2` after compiling.
 - Packaging: Python 3.12 and `python -m pip install -r requirements-build.txt`.
 
 The CMake build outputs are under `build/WaveConvert_artefacts/Release`. Run `python package.py` on the same platform after the build to create its installer.
