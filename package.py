@@ -1,4 +1,5 @@
 """Package the already-built WaveConvert binaries into a desktop installer."""
+import argparse
 import importlib.util
 import shutil
 import subprocess
@@ -11,6 +12,12 @@ WIN = sys.platform == "win32"
 MAC = sys.platform == "darwin"
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--universal2", action="store_true",
+                        help="Package and verify both macOS architectures")
+    options = parser.parse_args()
+    if options.universal2 and not MAC:
+        parser.error("--universal2 requires macOS")
     if not (WIN or MAC):
         raise SystemExit("Package on the target operating system (Windows or macOS).")
     if importlib.util.find_spec("PyInstaller") is None:
@@ -26,6 +33,13 @@ def main():
     for target in targets:
         if not target.exists():
             raise FileNotFoundError(f"Missing build output: {target}")
+
+    if options.universal2:
+        for target in targets:
+            binary = target / "Contents" / "MacOS" / "WaveConvert"
+            subprocess.run(["lipo", str(binary), "-verify_arch", "arm64", "x86_64"],
+                           check=True)
+            print(f"Verified universal2: {target.name}", flush=True)
 
     # Preserve the executable modes and any links inside macOS bundles.
     payload = ROOT / "release.tar.gz"
@@ -54,6 +68,8 @@ def main():
             args += ["--add-data", f"{script}:."]
     else:
         args += ["--osx-bundle-identifier", "audio.waveconvert.setup"]
+        if options.universal2:
+            args += ["--target-arch", "universal2"]
     subprocess.run(args + [str(ROOT / "setup_ui.py")], cwd=ROOT, check=True)
 
     if WIN:
@@ -61,6 +77,11 @@ def main():
         if not installer.is_file():
             raise FileNotFoundError(installer)
     else:
+        if options.universal2:
+            binary = ROOT / "dist" / "WaveConvert Setup.app" / "Contents" / "MacOS" / "WaveConvert Setup"
+            subprocess.run(["lipo", str(binary), "-verify_arch", "arm64", "x86_64"],
+                           check=True)
+            print("Verified universal2: WaveConvert Setup.app", flush=True)
         # Put the .app itself on the disk image, along with a Finder shortcut.
         stage = ROOT / "dist" / "dmg-stage"
         if stage.exists():
