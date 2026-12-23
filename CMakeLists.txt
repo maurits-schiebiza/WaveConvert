@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.22)
+project(WaveConvert VERSION 0.7.0 LANGUAGES C CXX)
+if(POLICY CMP0135)
+  cmake_policy(SET CMP0135 NEW)
+endif()
+include(FetchContent)
+FetchContent_Declare(JUCE URL https://codeload.github.com/juce-framework/JUCE/tar.gz/refs/tags/8.0.8 URL_HASH SHA256=08abd711eb0345972974d589648f5c8829cb478bc513ddb34836664b0b36d152)
+FetchContent_MakeAvailable(JUCE)
+if(APPLE)
+  set(EXTRA AU)
+endif()
+juce_add_plugin(WaveConvert COMPANY_NAME WaveConvert BUNDLE_ID audio.waveconvert.sampler
+ PLUGIN_MANUFACTURER_CODE Wcvt PLUGIN_CODE Wcsx IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE
+ EDITOR_WANTS_KEYBOARD_FOCUS TRUE FORMATS VST3 Standalone ${EXTRA} PRODUCT_NAME WaveConvert)
+target_sources(WaveConvert PRIVATE Plugin.cpp
+)
+target_include_directories(WaveConvert PRIVATE dsp)
+target_compile_features(WaveConvert PRIVATE cxx_std_17)
+target_compile_definitions(WaveConvert PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_DISPLAY_SPLASH_SCREEN=0)
+target_link_libraries(WaveConvert PRIVATE juce::juce_audio_utils juce::juce_dsp juce::juce_cryptography)
