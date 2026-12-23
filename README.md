@@ -15,7 +15,7 @@ These installers contain precompiled plugin and application binaries. The core i
 
 1. Close your DAW and open the installer. On Mac, open the DMG and launch WaveConvert Setup.
 2. Select VST3, standalone, and/or Audio Unit (Mac only). Choose the folder your DAW scans.
-3. Choose optional YouTube tools or stem separation if needed. Click **Install** and wait for confirmation.
+3. Choose optional YouTube tools or stem separation if needed. Click **Install** and follow the progress display. The optional downloads may take several minutes.
 4. Open your DAW and scan for WaveConvert.
 
 ### FL Studio
@@ -29,7 +29,7 @@ Select Audio Unit in the macOS installer. Create a software instrument track and
 ### Optional audio tools
 
 - **YouTube import:** the Windows installer downloads yt-dlp, Deno and FFmpeg. The Mac installer uses Homebrew if available.
-- **Stem separation:** install Python 3.12 (64-bit; include the Python launcher on Windows) before selecting this option. Windows supports CPU and NVIDIA CUDA 12.4. Mac uses CPU. The model and dependencies can require several gigabytes.
+- **Stem separation:** install Python 3.12 (64-bit; include the Python launcher on Windows) before selecting this option. Windows supports CPU and NVIDIA CUDA 12.4, selectable directly in Setup. Mac uses CPU. The model and dependencies can require several gigabytes.
 - **Local file import, trimming and WAV export** work without the optional tools.
 
 ## Using WaveConvert
